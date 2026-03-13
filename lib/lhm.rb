@@ -4,6 +4,7 @@
 require 'lhm/table_name'
 require 'lhm/table'
 require 'lhm/invoker'
+require 'lhm/finalizer'
 require 'lhm/throttler'
 require 'lhm/version'
 require 'lhm/cleanup/current'
@@ -48,6 +49,10 @@ module Lhm
   #   to set this option (see SqlHelper#supports_atomic_switch?)
   # @option options [Boolean] :reconnect_with_consistent_host
   #   Active / Deactivate ProxySQL-aware reconnection procedure (default to: false)
+  # @option options [Boolean] :defer_finalization
+  #   When true, the migration copies data and keeps triggers active but does
+  #   NOT perform the table switch. Call Lhm.finalize_table(table_name) later
+  #   to complete the migration at a low-traffic time. (defaults to: false)
   # @yield [Migrator] Yielded Migrator object records the changes
   # @return [Boolean] Returns true if the migration finishes
   # @raise [Error] Raises Lhm::Error in case of a error and aborts the migration
@@ -57,6 +62,25 @@ module Lhm
       invoker = Invoker.new(origin, connection, options)
       block.call(invoker.migrator)
       invoker.run
+      true
+    end
+  end
+
+  # Completes a previously deferred migration by performing the table switch
+  # and dropping triggers. Must be called after a change_table call that used
+  # the defer_finalization: true option.
+  #
+  # @param [String, Symbol] table_name Name of the original table
+  # @param [Hash] options Optional options to alter the switch behavior
+  # @option options [Boolean] :atomic_switch
+  #   Use atomic switch to rename tables (defaults to: true)
+  # @option options [Boolean] :reconnect_with_consistent_host
+  #   Active / Deactivate ProxySQL-aware reconnection procedure (default to: false)
+  # @return [Boolean] Returns true if the finalization succeeds
+  # @raise [Error] Raises Lhm::Error if destination table or triggers are missing
+  def finalize_table(table_name, options = {})
+    with_flags(options) do
+      Finalizer.new(table_name, connection, options).run
       true
     end
   end

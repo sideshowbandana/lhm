@@ -52,14 +52,11 @@ module Lhm
       migration = @migrator.run
       entangler = Entangler.new(migration, @connection)
 
-      entangler.run do
-        @options[:verifier] ||= Proc.new { |conn| triggers_still_exist?(conn, entangler) }
-        Chunker.new(migration, @connection, @options).run
-        raise "Required triggers do not exist" unless triggers_still_exist?(@connection, entangler)
-        if @options[:atomic_switch]
-          AtomicSwitcher.new(migration, @connection).run
-        else
-          LockedSwitcher.new(migration, @connection).run
+      if @options[:defer_finalization]
+        run_copy_phase(entangler, migration)
+      else
+        entangler.run do
+          run_switch_phase(entangler, migration)
         end
       end
     end
@@ -70,6 +67,34 @@ module Lhm
     end
 
     private
+
+    def run_copy_phase(entangler, migration)
+      entangler.before
+      begin
+        @options[:verifier] ||= Proc.new { |conn| triggers_still_exist?(conn, entangler) }
+        Chunker.new(migration, @connection, @options).run
+        raise "Required triggers do not exist" unless triggers_still_exist?(@connection, entangler)
+        Lhm.logger.info(
+          "Copying finished for table=#{@migrator.origin.name}. " \
+          "Finalization deferred — triggers remain active on the origin table. " \
+          "Call Lhm.finalize_table(:#{@migrator.origin.name}) to complete the migration."
+        )
+      rescue
+        entangler.after
+        raise
+      end
+    end
+
+    def run_switch_phase(entangler, migration)
+      @options[:verifier] ||= Proc.new { |conn| triggers_still_exist?(conn, entangler) }
+      Chunker.new(migration, @connection, @options).run
+      raise "Required triggers do not exist" unless triggers_still_exist?(@connection, entangler)
+      if @options[:atomic_switch]
+        AtomicSwitcher.new(migration, @connection).run
+      else
+        LockedSwitcher.new(migration, @connection).run
+      end
+    end
 
     def normalize_options(options)
       Lhm.logger.info "Starting LHM run on table=#{@migrator.name}"
